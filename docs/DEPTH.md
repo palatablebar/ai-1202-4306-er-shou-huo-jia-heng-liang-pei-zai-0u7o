@@ -30,3 +30,13 @@
 | TRAP-54 | 词典更新时旧检索条目被复用 | 联动更新各阶段版本与输入指纹 | `src/beamfit/rack_editions/service.py` | `tests/test_receipt.py::TestReceipt::test_revision_invalidates_every_stage_and_returns_from_new_process` |
 
 变动的完整示例在 `sample_data/beam-batches.json`。依次执行登记、发布、正常查询、线上事件、退化查询、增量发布及回滚，由 `demo` 在独立台账重放。
+
+## 厂牌隔离与稀有代号回归（`tests/test_brand_recall.py`）
+
+| 约束 | 处理 | 实现 |
+|---|---|---|
+| 小厂稀有代号排位不失真且不漏配 | 厂牌内 TF-IDF 统计 + 代号整词/字符证据 + 秩融合保底 | `src/beamfit/load_postings/postings.py`（`character_pieces`、`Postings.secondary/matched`） |
+| 其他厂牌增删库存不改变目标厂牌召回排位与清单 | 按 `facts.maker` 分区过滤语料，权重按厂牌语料指纹内容寻址复用 | `src/beamfit/load_postings/service.py`（`BrandWeightCache.retrieve`） |
+| 规格填齐后只写孔距或短代号也能字符找回 | 字符面纳入 `key/maker/pairing/step_mm/holes`，短码 bigram 与包含匹配 | `postings.py::_code_surface`、`secondary` |
+| 发版/撤回只失效对应厂牌旧权重 | 发布/回滚计算 `brand_scope`，编排层仅失效这些厂牌槽位 | `rack_editions/reconcile.py::touched_brands`、`desk.py` |
+| 回执不露其他厂牌库存计数 | 发布 `impact` 按触及厂牌裁剪；查询指标与候选天然厂牌分区 | `rack_editions/reconcile.py::summarize_change(brands=...)`、`load_postings/service.py` |

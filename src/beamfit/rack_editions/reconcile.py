@@ -1,6 +1,27 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from decimal import Decimal, ROUND_FLOOR
 from ..primitives import Problem
+
+
+def touched_brands(base_rows, incoming):
+    """Makers whose catalog weights/receipt scope a release or withdrawal touches.
+
+    Full rows carry ``fields.maker``; bare incremental withdrawals only carry a
+    key, so their maker is resolved from the edition being advanced from.
+    """
+    makers = set()
+    for current in incoming or ():
+        fields = current.get('fields') or {}
+        maker = fields.get('maker')
+        if isinstance(maker, str) and maker.strip():
+            makers.add(maker)
+        if current.get('withdraw') is True:
+            old = base_rows.get(current.get('key'))
+            if old is not None:
+                old_maker = (old.get('fields') or {}).get('maker')
+                if isinstance(old_maker, str) and old_maker.strip():
+                    makers.add(old_maker)
+    return makers
 
 
 def apply_changes(previous, incoming):
@@ -51,10 +72,17 @@ def audited_rating(spec):
     return str((nominal*factor).quantize(Decimal('0.01'), rounding=ROUND_FLOOR))
 
 
-def summarize_change(before, after):
+def summarize_change(before, after, brands=None):
+    scope = set(brands) if brands else None
+
+    def in_scope(listing):
+        return scope is None or (listing.get('fields') or {}).get('maker') in scope
+
     gauges = defaultdict(list)
     downgraded, recut = {}, []
     for beam_key, listing in sorted(after.items()):
+        if not in_scope(listing):
+            continue
         spec = listing['fields']
         gauge = spec['maker'], spec['step_mm'], spec['holes']
         safe = audited_rating(spec)
@@ -71,15 +99,28 @@ def summarize_change(before, after):
     compatibility = [dict(maker=maker, step_mm=step, holes=holes, beam_options=sorted(items,
                          key=lambda item: (-Decimal(item['derated_kg']), item['beam'])))
                      for (maker, step, holes), items in sorted(gauges.items())]
-    return {'gauge_classes': compatibility, 'inspection_deratings': downgraded,
-            'paired_safety_limits': paired_safety_limits(after),
-            'reidentified_beams': recut, 'delisted_beams': sorted(before.keys()-after.keys())}
+    delisted = sorted(key for key in before.keys() - after.keys()
+                      if scope is None or (before[key].get('fields') or {}).get('maker') in scope)
+    report = {'gauge_classes': compatibility, 'inspection_deratings': downgraded,
+              'paired_safety_limits': paired_safety_limits(after, scope),
+              'reidentified_beams': recut, 'delisted_beams': delisted}
+    if scope is not None:
+        # The acknowledgment carries inventory counts only for the brand that
+        # was actually published/withdrawn; other makers stay out of the receipt.
+        report['maker_scope'] = sorted(scope)
+        report['brand_record_counts'] = dict(sorted(
+            Counter((listing.get('fields') or {}).get('maker')
+                    for listing in after.values() if in_scope(listing)).items()))
+    return report
 
 
 
-def paired_safety_limits(entries):
+def paired_safety_limits(entries, brands=None):
+    scope = set(brands) if brands else None
     grouped = defaultdict(list)
     for asset, listing in entries.items():
+        if scope is not None and (listing.get('fields') or {}).get('maker') not in scope:
+            continue
         member = listing['fields']
         together = (member['maker'],member['step_mm'],member['holes'],member['pairing'])
         grouped[together].append((Decimal(audited_rating(member)),asset))

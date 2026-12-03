@@ -20,6 +20,34 @@ def fragments(value):
     return bits
 
 
+def character_pieces(value):
+    """Character-level pieces for the auxiliary matching path.
+
+    Two-character pitch tokens (``50``) and split code pieces (``lk-a1`` ->
+    ``lk``/``a1``) are kept whole, and short code runs (``A12``) are split
+    into adjacent bigrams.  Long latin prose tokens are deliberately not
+    n-grammed: a nonsensical long query must stay evidence-free instead of
+    colliding with common bigrams such as ``er``/``te``.
+    """
+    pieces = set()
+    for word in UNIT.findall(searchable(value)):
+        cjk = all('㐀' <= ch <= '鿿' for ch in word) if word else False
+        if cjk:
+            if len(word) == 2:
+                pieces.add(word)
+            for index in range(len(word) - 1):
+                pieces.add(word[index:index + 2])
+        else:
+            if len(word) == 2:
+                pieces.add(word)
+            if len(word) <= 4:
+                for index in range(len(word) - 1):
+                    pieces.add(word[index:index + 2])
+            if len(word) == 1 and word.isascii() and word.isalnum():
+                pieces.add(word)
+    return pieces
+
+
 from math import sqrt
 
 
@@ -38,13 +66,14 @@ def squared(vec):
 class Postings:
     def __init__(self, rows):
         self.documents = {entry['key']:entry for entry in rows}
-        self.display, self.tags = {}, {}
+        self.display, self.tags, self.codes = {}, {}, {}
         counts = Counter()
         documents = {}
         for ref, entry in self.documents.items():
             fields = searchable(entry['label']), searchable(entry['body'])
             official = tuple(searchable(alias) for alias in entry['tags'])
             self.display[ref], self.tags[ref] = fields, official
+            self.codes[ref] = self._code_surface(entry)
             vector = sparse_counts([(fields[0],5),(fields[1],1),*((value,3) for value in official)])
             documents[ref] = vector
             counts.update(vector.keys())
@@ -54,6 +83,19 @@ class Postings:
             logarithmic = {word:(1+log1p(count))*self.idf[word] for word,count in weights.items()}
             norm = sqrt(squared(logarithmic))
             self.vectors[reference] = {word:value/norm for word,value in logarithmic.items()} if norm else {}
+
+    @staticmethod
+    def _code_surface(entry):
+        """Structured, code-like surfaces carried outside label/body/tags.
+
+        Pitch (step_mm), hole count, maker and the beam-pair/record code are
+        exactly the short tokens a clerk types after filling the mounting
+        specification; the character path matches against them.
+        """
+        spec = entry.get('fields') or {}
+        raw_parts = (entry.get('key',''), spec.get('maker',''), spec.get('pairing',''),
+                     spec.get('step_mm',''), spec.get('holes',''))
+        return tuple(searchable(str(part)) for part in raw_parts if part != '' and part is not None)
 
     def lexical(self, text, eligible):
         concept = {part for phrase in text for part in fragments(phrase)} & self.idf.keys()
@@ -76,23 +118,36 @@ class Postings:
 
     def matched(self, name, terms):
         title, detail = self.display[name]
-        return tuple(term for term in terms if term in title or term in detail or term in self.tags[name])
+        code_blob = ' '.join(self.codes[name])
+        character_target = character_pieces(' '.join((title, *self.tags[name], *self.codes[name])))
+        evidence = []
+        for term in terms:
+            normalized = searchable(term)
+            if (term in title or term in detail or term in self.tags[name]
+                    or normalized in code_blob
+                    or (character_pieces(term) & character_target)):
+                evidence.append(term)
+        return tuple(evidence)
 
     def secondary(self, terms, eligible):
-        def shingles(text):
-            return {piece for piece in fragments(text) if len(piece)==2}
-        requested = set().union(*(shingles(term) for term in terms))
-        if not requested:
-            return {}
+        requested = set().union(*(character_pieces(term) for term in terms))
         measure = {}
         for name in eligible:
             label, body = self.display[name]
-            target = shingles(' '.join((label, *self.tags[name])))
+            code_parts = self.codes[name]
+            target = character_pieces(' '.join((label, *self.tags[name], *code_parts))) if requested else set()
             common = requested & target
             if common:
                 measure[name] = len(common)/len(requested|target)
-            elif any(term in body for term in terms):
+                continue
+            if any(term in body for term in terms):
                 measure[name] = 0.05
+                continue
+            # Bare pitch/short-code queries (including unit-suffixed forms)
+            # match the structured code surface by character containment.
+            code_blob = ' '.join(code_parts)
+            if any(term and searchable(term) in code_blob for term in terms):
+                measure[name] = 0.04
         return measure
 
 

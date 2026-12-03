@@ -52,4 +52,8 @@
 
 本服务使用 `稀疏 TF-IDF 余弦` 文本检索和 `character` 辅助路径。每路先确定名次，再加总 `1 / (28 + rank)`。无权限和已停用记录不进入倒排集合。授权变动以当前时间和请求时间中较晚的时间核验，特征观测仍读取请求时点。每个返回结果附业务判定理由、来源和对象修订号。`metrics.considered` 等于 `eligible + withheld`，`rendered` 受结果数量上限约束。
 
+检索按 `facts.maker`（厂牌）分区：每个厂牌只以本厂牌可见记录构建 TF-IDF 权重与字符面，字符面除 `label`/`body`/`tags` 外还包含记录键、`maker`、`pairing`、`step_mm` 与 `holes`。因此其他厂牌单独增删库存时，目标厂牌的语料指纹、权重、召回排位与清单保持不变；小厂稀有代号在厂牌内统计下不会被全厂语料的稀有度失真，字符路径与秩融合保证确切相配的代号件不被漏召回。配载规格填齐后，检索词仅为孔距数字（如 `50`）或短代号（如 `lk-a1`、`XQ-9`）时，`character` 路径仍可找回合规梁；超长无意义拉丁串不产生字符证据（`considered` 为零）。
+
+发布或增量撤回只计算本次触及厂牌（全行取 `fields.maker`，裸撤回行按键回查旧版厂牌）的 `brand_scope` 与 `impact`；回执中的 `gauge_classes`、`brand_record_counts` 等库存计数只包含对应厂牌，不出现其他厂牌的键或计数。按厂牌内容寻址的权重缓存（`beamfit.load_postings.service.cache_status` / `brand_weight_status`）在发版或撤回后仅丢弃对应厂牌槽位，其他厂牌旧权重继续复用。
+
 `status=insufficient_evidence` 表示没有可返回的业务结果。常见请求错误包括 `OBJECT_REQUIRED`、`REQUEST_ID_CONFLICT`、`EDITION_ADVANCED`。写请求和读取发布状态要求配置的操作员令牌，匿名查询只能使用读者权限，不能承接其他查询的会话上下文。

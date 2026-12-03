@@ -1,5 +1,5 @@
 from .contracts import Edition, alias_entries
-from .reconcile import apply_changes, recover_rows, summarize_change
+from .reconcile import apply_changes, recover_rows, summarize_change, touched_brands
 from ..primitives import Problem, decode, fingerprint, integer, stable
 
 
@@ -54,7 +54,9 @@ def release(connection, expected, incoming, aliases, source, at):
     result = replace(base,rows=catalog,tombstones=withdrawn,scoped=roles,aliases=words)
     note = registry.transition(base,result,source,at)
     note['changed'],note['unchanged'] = edits,repeated
-    note['impact'] = summarize_change(base.rows,result.rows)
+    scope = touched_brands(base.rows, incoming)
+    note['brand_scope'] = sorted(scope)
+    note['impact'] = summarize_change(base.rows,result.rows,scope or None)
     return note
 
 
@@ -68,7 +70,10 @@ def restore(connection, expected, target, at):
     recovery = replace(archived,rows=allowed,tombstones=suppressed,scoped=scope)
     response = registry.transition(base,recovery,'restore:'+str(target),at)
     response.update(restored_from=target,suppressed=sorted(archived.rows.keys()-allowed.keys()))
-    return response|{'impact':summarize_change(base.rows,allowed)}
+    makers = sorted({(entry.get('fields') or {}).get('maker')
+                     for entry in allowed.values() if (entry.get('fields') or {}).get('maker')})
+    response['brand_scope'] = makers
+    return response|{'impact':summarize_change(base.rows,allowed,makers or None)}
 
 
 def history(connection, cap):

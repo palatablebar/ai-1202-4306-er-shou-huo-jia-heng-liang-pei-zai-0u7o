@@ -30,12 +30,18 @@ class Desk:
                 source = key(staged,'batch')
                 material = intake.get(write,source)
                 new_rows = material['rows']
-            return versions.release(write,command.get('expected'),new_rows,command.get('aliases'),source,moment(command.get('at')))
+            note = versions.release(write,command.get('expected'),new_rows,command.get('aliases'),source,moment(command.get('at')))
+        # Catalog publication invalidates weights only for the brands touched
+        # by this release; other makers' cached profiles stay valid.
+        finder.invalidate_brands(note.get('brand_scope') or ())
+        return note
 
     def restore(self, command):
         with self.store.transaction(write=True) as write:
             checkpoint = command.get('target')
-            return versions.restore(write,command.get('expected'),checkpoint,moment(command.get('at')))
+            note = versions.restore(write,command.get('expected'),checkpoint,moment(command.get('at')))
+        finder.invalidate_brands(note.get('brand_scope') or ())
+        return note
 
     def update(self, command):
         with self.store.transaction(write=True) as write:
